@@ -290,6 +290,8 @@ Products return an `overwritten_attributes` array listing which attributes are e
 | `PLYTIX_MCP_EXPORT_DIR` | ❌ | — | Required only for `products_batch_export_to_file`; limits file exports to this directory |
 | `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` | ❌ | `10` | Rows a `products_batch_update_manifest` dry run keeps in flight (1-20). The token bucket paces every request |
 | `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` | ❌ | `0` | Fixed gap between dry-run row starts. `3` / `500` for the two variables restore the earlier dry-run pacing; live submits are not affected |
+| `PLYTIX_MANIFEST_LIVE_CONCURRENCY` | ❌ | `10` | Rows a `products_batch_update_manifest` live submit keeps in flight (1-20) |
+| `PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS` | ❌ | `0` | Fixed gap between live row starts. `3` / `500` for the two variables restore the earlier live pacing; dry runs are not affected |
 | `PLYTIX_MCP_MAX_DELETES` | ❌ | `3` | Deletes one server process (or Worker isolate, via a `[vars]` binding) will perform before refusing further ones. `0` disables deletes entirely. See [Delete safety gate](#delete-safety-gate) |
 
 ### Delete safety gate
