@@ -20,6 +20,19 @@ export const DEFAULT_BATCH_CONCURRENCY = 3;
 // A guarded manifest row is two requests (guard GET + PATCH), so with the default
 // concurrency this paces at ~4 req/s — well under the 50 req / 10 s account window.
 export const DEFAULT_BATCH_REQUEST_DELAY_MS = 500;
+/**
+ * Bucket-only pacing for `products_batch_update_manifest` (which submits use it: MANIFEST_PACING
+ * in manifest-submit.ts): this many rows in flight, no fixed row gap, and the client's token
+ * bucket (80 % of the JWT-advertised windows, shared by every request the process makes) as the
+ * only limiter. The fixed 500 ms row gap above mostly left a dry run idle: a 20-row dry run is 21
+ * requests however it is spread, and the bucket already caps any 10 s window at 40. Rows stay
+ * independent (duplicate targets are rejected before any request) and each row's guard read
+ * still precedes its own PATCH.
+ */
+export const MANIFEST_BATCH_CONCURRENCY = 10;
+export const MANIFEST_BATCH_REQUEST_DELAY_MS = 0;
+/** Upper bound for the manifest concurrency overrides: half the default bucket's 40 per window. */
+export const MANIFEST_MAX_CONCURRENCY = 20;
 
 export interface BatchValidationOptions {
   maxItems: number;
@@ -430,10 +443,10 @@ export async function runWithConcurrency<T, R>(
     }
   }
 
-  const workers = Array.from(
-    { length: Math.min(options.concurrency, Math.max(items.length, 1)) },
-    () => worker()
-  );
+  // At least one worker: zero (or NaN) workers would leave every result undefined, and the batch
+  // runner counts a row with no failure as patched.
+  const concurrency = Number.isFinite(options.concurrency) ? Math.max(1, Math.floor(options.concurrency)) : 1;
+  const workers = Array.from({ length: Math.min(concurrency, Math.max(items.length, 1)) }, () => worker());
   await Promise.all(workers);
   return results;
 }
@@ -462,6 +475,37 @@ export interface TransientRetryOptions {
   retries?: number;
   /** PATCH/POST-create/DELETE: retry 429 only. */
   mutation?: boolean;
+  /** Wraps the whole retry phase (never the first attempt); see `createRetryLane`. */
+  retryGate?: RetryGate;
+  /** Checked before every backoff and every retry: true gives up with the last error. */
+  stop?: () => boolean;
+}
+
+export type RetryGate = <R>(retryPhase: () => Promise<R>) => Promise<R>;
+
+/**
+ * One row retrying at a time for a whole batch call. Without it, every row in flight answers a
+ * blown window with its own retry schedule, so a call sends `concurrency` times as many requests
+ * into a 429 storm. The row holding the lane keeps its full retry budget; if it lands, the next
+ * row retries into a window that has just recovered, and if it gives up on a 429 the batch halts
+ * and the queued rows stop without another request (`stop`). First attempts are never gated, so
+ * a call with no transient errors never waits here.
+ */
+export function createRetryLane(): RetryGate {
+  let lane: Promise<void> = Promise.resolve();
+  return async <R>(retryPhase: () => Promise<R>): Promise<R> => {
+    const previous = lane;
+    let release!: () => void;
+    lane = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await previous;
+      return await retryPhase();
+    } finally {
+      release();
+    }
+  };
 }
 
 /**
@@ -474,16 +518,32 @@ export async function runTransientRetry<T>(
   options: TransientRetryOptions = {}
 ): Promise<T> {
   const retries = options.retries ?? MAX_RATE_RETRIES;
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    try {
-      return await fn();
-    } catch (error) {
-      if (attempt >= retries || !isTransientError(error, options.mutation)) throw error;
-      const hit: RateLimitHit | undefined = error instanceof PlytixError ? error.rateLimit : undefined;
-      const delay = backoffDelayMs(attempt, hit);
-      if (delay === null) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
+  let lastError: unknown;
+  try {
+    return await fn();
+  } catch (error) {
+    if (retries <= 0 || !isTransientError(error, options.mutation)) throw error;
+    lastError = error;
   }
-  throw new Error('Transient retry loop exited unexpectedly');
+
+  const retryPhase = async (): Promise<T> => {
+    for (let attempt = 1; attempt <= retries; attempt += 1) {
+      if (options.stop?.()) throw lastError;
+      const hit: RateLimitHit | undefined =
+        lastError instanceof PlytixError ? lastError.rateLimit : undefined;
+      const delay = backoffDelayMs(attempt - 1, hit);
+      if (delay === null) throw lastError;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      // The batch may have halted while this row slept or queued for the gate.
+      if (options.stop?.()) throw lastError;
+      try {
+        return await fn();
+      } catch (error) {
+        lastError = error;
+        if (attempt >= retries || !isTransientError(error, options.mutation)) throw error;
+      }
+    }
+    throw lastError;
+  };
+  return options.retryGate ? options.retryGate(retryPhase) : retryPhase();
 }
