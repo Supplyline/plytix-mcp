@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The runner's dry-run-to-live gap (`DEFAULT_DRY_RUN_LIVE_GAP_MS`, `PLYTIX_DRY_RUN_LIVE_GAP_MS`)
+  is 10 s instead of 12 s: one full 10 s window, measured from the end of the dry run, so no window
+  holds a request from both the dry run and its live submit.
 - **`products_batch_update_manifest` live submits are paced by the token bucket alone, too.**
   10 rows in flight, no fixed row gap, the same requests (one SKU search, one guard GET and one
   PATCH per row) and the same receipt. Simulated: a 10-row live submit takes ~2.2 s instead of

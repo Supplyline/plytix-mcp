@@ -15,7 +15,7 @@ import {
   MANIFEST_BATCH_CONCURRENCY,
   MANIFEST_BATCH_REQUEST_DELAY_MS,
 } from '../batch/helpers.js';
-import { executeBatchUpdate, type BatchUpdateOperations } from '../batch/runner.js';
+import { DEFAULT_DRY_RUN_LIVE_GAP_MS, executeBatchUpdate, type BatchUpdateOperations } from '../batch/runner.js';
 import { PlytixError, type BatchUpdateResult, type PlytixProduct, type PlytixResult } from '../types.js';
 
 // A simulated Plytix behind a mocked fetch, driven on fake timers, so a manifest call can be timed
@@ -181,9 +181,9 @@ function makeClient(): PlytixClient {
 }
 
 /**
- * Drive a call on fake timers. Real time passes only until the first request (the manifest read
- * is real file I/O); from then on every jump lands on the next scheduled timer, so the elapsed
- * figure is the simulated latency plus whatever pacing the code under test imposed.
+ * Drive a call on fake timers. Real time passes only until the first request or timer (the
+ * manifest read is real file I/O); from then on every jump lands on the next scheduled timer, so
+ * the elapsed figure is the simulated latency plus whatever pacing the code under test imposed.
  */
 async function drive<T>(sim: SimPlytix, run: () => Promise<T>): Promise<{ value: T; ms: number }> {
   const before = sim.fetch.mock.calls.length;
@@ -194,7 +194,10 @@ async function drive<T>(sim: SimPlytix, run: () => Promise<T>): Promise<{ value:
     (v) => { value = v; settled = true; },
     (e) => { error = e; settled = true; }
   );
-  for (let i = 0; i < 5000 && !settled && sim.fetch.mock.calls.length === before; i += 1) await yieldReal();
+  // A paced live submit sleeps (a fake timer) before its first request.
+  for (let i = 0; i < 5000 && !settled && sim.fetch.mock.calls.length === before && vi.getTimerCount() === 0; i += 1) {
+    await yieldReal();
+  }
   const start = Date.now();
   for (let i = 0; i < 100_000 && !settled; i += 1) await vi.advanceTimersToNextTimerAsync();
   if (!settled) throw new Error('simulated call did not settle');
@@ -416,6 +419,24 @@ describe('live submits: same requests, paced by the bucket alone', () => {
     vi.stubEnv('PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS', '500');
     const dry = await runScenario(DRY[0]);
     expect(dry.ms).toBeLessThanOrEqual(1_500);
+  });
+
+  it('the default dry-to-live gap is one window: no 10 s window holds requests from both', async () => {
+    expect(DEFAULT_DRY_RUN_LIVE_GAP_MS).toBe(10_000);
+    const sim = new SimPlytix(20);
+    vi.stubGlobal('fetch', sim.fetch);
+    const client = makeClient();
+    const path = await writeManifest(manifestItems(sim, 20));
+    const dry = await submit(sim, client, path, { dryRun: true });
+    const dryRequests = sim.log.length;
+    const live = await submit(sim, client, path, { returnSuccesses: true });
+    // Submitted at once, the live call waits out the whole gap before its first request.
+    expect(live.result).toMatchObject({ status: 'finished', paced_ms: 10_000 });
+    const lastDry = sim.log[dryRequests - 1].at;
+    const firstLive = sim.log[dryRequests].at;
+    expect(firstLive - lastDry).toBeGreaterThanOrEqual(10_000);
+    expect(sim.maxInWindow()).toBeLessThanOrEqual(40);
+    report.push(`dry + live back to back, default gap: dry ${(dry.ms / 1000).toFixed(1)} s, live ${(live.ms / 1000).toFixed(1)} s incl. the 10 s gap`);
   });
 
   it('a dry run then its live submit with no gap: the bucket, not a sleep, keeps the window', async () => {

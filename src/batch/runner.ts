@@ -64,8 +64,11 @@ export interface ExecuteBatchUpdateOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** 12 s: past one full 50 req / 10 s window, the gap sessions kept having to add by hand. */
-export const DEFAULT_DRY_RUN_LIVE_GAP_MS = 12_000;
+/**
+ * 10 s: one full 50 req / 10 s window. The gap is measured from the end of the dry run, after its
+ * last request, so no 10 s window holds a request from both the dry run and its live submit.
+ */
+export const DEFAULT_DRY_RUN_LIVE_GAP_MS = 10_000;
 const DRY_RUN_MEMORY_LIMIT = 50;
 const DEFERRED_MSG =
   'not started: an earlier row stopped the batch; recheck controls before resubmitting';
