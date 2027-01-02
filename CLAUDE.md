@@ -29,6 +29,7 @@ src/
   worker-client.ts      # Request-scoped Plytix client for the Cloudflare Worker
   types.ts              # TypeScript types for Plytix API
   worker.ts             # Cloudflare Worker MCP entry point
+  protected-attributes.ts # Refuses product writes to attributes another system owns (PLYTIX_PROTECTED_ATTRIBUTES_FILE)
   safety.ts             # Two-call delete gate (dry run + confirm token, session cap)
   schema-writes.ts      # Pure validation/preview helpers for attribute, category and delete tools
   schema-write-ops.ts   # Shared handlers for those tools (stdio and worker both call these)
