@@ -21,6 +21,8 @@ import {
   runWithConcurrency,
   validateBatchItems,
   runTransientRetry,
+  createRetryLane,
+  type RetryGate,
 } from './helpers.js';
 
 export interface ResolvedProductRef {
@@ -91,9 +93,21 @@ function isRateLimited(error: unknown): boolean {
   );
 }
 
-/** Shared by every row of one call: the first exhausted 429 stops new rows from starting. */
+/**
+ * Shared by every row of one call: the first exhausted 429 stops new rows from starting and
+ * rows still in flight from retrying, and rows retry one at a time (see createRetryLane).
+ */
 interface RunState {
   halted: boolean;
+  retryLane: RetryGate;
+}
+
+function newRunState(): RunState {
+  return { halted: false, retryLane: createRetryLane() };
+}
+
+function laneRetry(run: RunState, extra: { retries?: number; mutation?: boolean } = {}) {
+  return { ...extra, retryGate: run.retryLane, stop: () => run.halted };
 }
 
 function deferredFailure(row: ReadyRow): BatchUpdateFailure {
@@ -133,7 +147,7 @@ export async function executeBatchUpdate(
   const now = options.now ?? Date.now;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const run: RunState = { halted: false };
+  const run = newRunState();
   const unwrittenIndexes = new Set<number>();
   const fingerprint = itemsFingerprint(items);
   let memory = dryRunMemory.get(ops);
@@ -262,7 +276,7 @@ export async function executeBatchUpdate(
             (row) =>
               run.halted
                 ? Promise.resolve(deferredFailure(row))
-                : runTransientRetry(() => checkRowGuard(ops, row)).catch(
+                : runTransientRetry(() => checkRowGuard(ops, row), laneRetry(run)).catch(
                     (error): BatchUpdateFailure => {
                       if (isRateLimited(error)) run.halted = true;
                       return {
@@ -467,7 +481,7 @@ async function patchRowWithRetry(
   ops: BatchUpdateOperations,
   row: ReadyRow,
   retries?: number,
-  run: RunState = { halted: false },
+  run: RunState = newRunState(),
   beforeMutation?: MutationGuard
 ): Promise<PatchRowResult> {
   const failure = (
@@ -486,7 +500,7 @@ async function patchRowWithRetry(
 
   let guardFailure: BatchUpdateFailure | undefined;
   try {
-    guardFailure = await runTransientRetry(() => checkRowGuard(ops, row), { retries });
+    guardFailure = await runTransientRetry(() => checkRowGuard(ops, row), laneRetry(run, { retries }));
   } catch (error) {
     // The guard read precedes the PATCH, so a failed read wrote nothing.
     if (isRateLimited(error)) run.halted = true;
@@ -499,10 +513,10 @@ async function patchRowWithRetry(
   const body = buildPatchBody(row.item);
   let result: PlytixResult<PlytixProduct>;
   try {
-    result = await runTransientRetry(() => beforeMutation ? ops.updateProduct(row.productId, body, beforeMutation) : ops.updateProduct(row.productId, body), {
-      retries,
-      mutation: true,
-    });
+    result = await runTransientRetry(
+      () => beforeMutation ? ops.updateProduct(row.productId, body, beforeMutation) : ops.updateProduct(row.productId, body),
+      laneRetry(run, { retries, mutation: true })
+    );
   } catch (error) {
     // A pre-fetch policy refusal and an exhausted 429 wrote nothing in this request.
     // Other errors remain ambiguous and require reconciliation.

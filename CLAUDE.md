@@ -181,6 +181,10 @@ Optional:
 - `PLYTIX_MNO_LABELS` - JSON array of MNO attribute labels
 - `PLYTIX_MCP_EXPORT_DIR` - Required only for stdio `products_batch_export_to_file`;
   file exports are restricted to this directory
+- `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` (1-20, default 10) and
+  `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` (default 0) - row pacing for
+  `products_batch_update_manifest` dry runs; the token bucket paces every request, and `3` and
+  `500` restore the earlier pacing. Live submits keep 3 rows and 500 ms
 
 ## Plytix API Notes
 
@@ -224,6 +228,9 @@ Related fields:
 - `PlytixClient` handles authentication with automatic token refresh
 - Rate limiting: token-bucket pacing (40 req / 10 s default, learned from the auth JWT) plus
   body-aware 429/5xx backoff in `src/rate-limit.ts`; stdio logs retries to stderr as JSON
+- Batch rows retry one at a time per call (`createRetryLane` in `src/batch/helpers.ts`), so rows
+  in flight do not each probe a blown window. Manifest pacing per mode is `MANIFEST_PACING` in
+  `src/batch/manifest-submit.ts`
 - Each tool file exports a `register*Tools(server, client)` function
 - Tools are registered in `index.ts`
 

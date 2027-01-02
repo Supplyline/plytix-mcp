@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **`products_batch_update_manifest` dry runs are paced by the token bucket alone.** A dry run
+  makes only guard reads; it now keeps 10 rows in flight with no fixed 500 ms gap between row
+  starts. The client's bucket (80 % of the JWT-advertised windows) still admits every request, so
+  no 10 s window carries more than 40. Same requests (one SKU search, one guard GET per row) and
+  the same result. Simulated against latencies fitted to the 2026-07..12 history: a 20-row dry
+  run takes ~1.5 s instead of ~10.5 s, a 10-row dry run ~1.0 s instead of ~5.5 s.
+  `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` and `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` (`3` /
+  `500`) restore the old dry-run pacing without a rebuild. Live submits keep their pacing.
+- **Batch rows retry one at a time.** When requests fail transiently (a 429, or a 5xx on a read),
+  one row at a time runs its retries for the whole call; the others queue, and stop without
+  another request once an exhausted 429 halts the batch. A 429 storm during a 20-row call now
+  sends ~24 requests into the blown window at 3 rows in flight (live submits) and ~52 at 10
+  (dry runs); without the lane those were 48 and 160. Rows stopped this way fail at `read` or
+  `patch` with the 429 text and are listed in `unwritten`, as before. This applies to every batch
+  tool, including inline `products_batch_update` on stdio and the Worker.
+- A batch concurrency of 0 or NaN now runs one row at a time. Before, it started no rows and the
+  runner reported every row as patched.
+
 - `products_batch_update_manifest` receipts now always carry the per-product success rows. `return_successes` only decides whether the rows are also echoed in the response, so a submit without the flag no longer leaves a caller's ledger unable to reconcile a landed chunk.
 
 ## [0.7.0] - 2026-11-16
