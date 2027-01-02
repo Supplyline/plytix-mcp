@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The runner's dry-run-to-live gap (`DEFAULT_DRY_RUN_LIVE_GAP_MS`, `PLYTIX_DRY_RUN_LIVE_GAP_MS`)
+  is 10 s instead of 12 s: one full 10 s window, measured from the end of the dry run, so no window
+  holds a request from both the dry run and its live submit.
+- **`products_batch_update_manifest` live submits are paced by the token bucket alone, too.**
+  10 rows in flight, no fixed row gap, the same requests (one SKU search, one guard GET and one
+  PATCH per row) and the same receipt. Simulated: a 10-row live submit takes ~2.2 s instead of
+  ~7.3 s, a 19-row one ~3.9 s instead of ~12.4 s. A 20-row live submit is 41 requests, one more
+  than a 10 s window admits, so it stays bounded by the bucket at ~11.2 s (was ~12.9 s).
+  `PLYTIX_MANIFEST_LIVE_CONCURRENCY` and `PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS` (`3` / `500`)
+  restore the old live pacing without a rebuild; the dry-run pair is separate.
 - **`products_batch_update_manifest` dry runs are paced by the token bucket alone.** A dry run
   makes only guard reads; it now keeps 10 rows in flight with no fixed 500 ms gap between row
   starts. The client's bucket (80 % of the JWT-advertised windows) still admits every request, so
@@ -14,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same result. Simulated against latencies fitted to the 2026-07..12 history: a 20-row dry
   run takes ~1.5 s instead of ~10.5 s, a 10-row dry run ~1.0 s instead of ~5.5 s.
   `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` and `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` (`3` /
-  `500`) restore the old dry-run pacing without a rebuild. Live submits keep their pacing.
+  `500`) restore the old dry-run pacing without a rebuild.
 - **Batch rows retry one at a time.** When requests fail transiently (a 429, or a 5xx on a read),
   one row at a time runs its retries for the whole call; the others queue, and stop without
   another request once an exhausted 429 halts the batch. A 429 storm during a 20-row call now

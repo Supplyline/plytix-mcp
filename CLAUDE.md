@@ -184,7 +184,9 @@ Optional:
 - `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` (1-20, default 10) and
   `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` (default 0) - row pacing for
   `products_batch_update_manifest` dry runs; the token bucket paces every request, and `3` and
-  `500` restore the earlier pacing. Live submits keep 3 rows and 500 ms
+  `500` restore the earlier pacing
+- `PLYTIX_MANIFEST_LIVE_CONCURRENCY` and `PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS` - the same for
+  live submits (same defaults, separate pair)
 
 ## Plytix API Notes
 

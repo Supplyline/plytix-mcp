@@ -822,8 +822,8 @@ describe('authorized catalog corrections', () => {
     clock += 2_000;
     const result = await executeBatchUpdate(ops, items, { maxItems: 20, ...timing });
     // The live submit of the identical items waited out the rest of the dry-run gap.
-    expect(sleep).toHaveBeenCalledWith(10_000);
-    expect(result).toMatchObject({ status: 'finished', paced_ms: 10_000 });
+    expect(sleep).toHaveBeenCalledWith(8_000);
+    expect(result).toMatchObject({ status: 'finished', paced_ms: 8_000 });
     expect(result.summary.succeeded).toBe(1);
     expect(ops.updateProduct).toHaveBeenCalledWith('product-1', { attributes: { series_name: 'C600' } });
     // Mandatory caller-owned independent readback, separate from PATCH receipt.

@@ -15,7 +15,7 @@ import {
   MANIFEST_BATCH_CONCURRENCY,
   MANIFEST_BATCH_REQUEST_DELAY_MS,
 } from '../batch/helpers.js';
-import { executeBatchUpdate, type BatchUpdateOperations } from '../batch/runner.js';
+import { DEFAULT_DRY_RUN_LIVE_GAP_MS, executeBatchUpdate, type BatchUpdateOperations } from '../batch/runner.js';
 import { PlytixError, type BatchUpdateResult, type PlytixProduct, type PlytixResult } from '../types.js';
 
 // A simulated Plytix behind a mocked fetch, driven on fake timers, so a manifest call can be timed
@@ -181,9 +181,9 @@ function makeClient(): PlytixClient {
 }
 
 /**
- * Drive a call on fake timers. Real time passes only until the first request (the manifest read
- * is real file I/O); from then on every jump lands on the next scheduled timer, so the elapsed
- * figure is the simulated latency plus whatever pacing the code under test imposed.
+ * Drive a call on fake timers. Real time passes only until the first request or timer (the
+ * manifest read is real file I/O); from then on every jump lands on the next scheduled timer, so
+ * the elapsed figure is the simulated latency plus whatever pacing the code under test imposed.
  */
 async function drive<T>(sim: SimPlytix, run: () => Promise<T>): Promise<{ value: T; ms: number }> {
   const before = sim.fetch.mock.calls.length;
@@ -194,7 +194,10 @@ async function drive<T>(sim: SimPlytix, run: () => Promise<T>): Promise<{ value:
     (v) => { value = v; settled = true; },
     (e) => { error = e; settled = true; }
   );
-  for (let i = 0; i < 5000 && !settled && sim.fetch.mock.calls.length === before; i += 1) await yieldReal();
+  // A paced live submit sleeps (a fake timer) before its first request.
+  for (let i = 0; i < 5000 && !settled && sim.fetch.mock.calls.length === before && vi.getTimerCount() === 0; i += 1) {
+    await yieldReal();
+  }
   const start = Date.now();
   for (let i = 0; i < 100_000 && !settled; i += 1) await vi.advanceTimersToNextTimerAsync();
   if (!settled) throw new Error('simulated call did not settle');
@@ -366,22 +369,89 @@ describe('dry runs: same requests, paced by the bucket alone', () => {
   });
 });
 
-describe('live submits: request timing and receipts unchanged from origin/main', () => {
+describe('live submits: same requests, paced by the bucket alone', () => {
   for (const s of LIVE) {
-    it(`${s.name}: the origin/main schedule and receipt`, async () => {
-      const run = await runScenario(s);
-      expect(schedule(run.sim)).toBe(ORIGIN_MAIN_SCHEDULE[s.golden]);
-      expect(run.result).toEqual(cleanLiveReceipt(s.rows, s.returnSuccesses === true));
-      expect(run.sim.maxInWindow()).toBeLessThanOrEqual(40);
-      report.push(line(s.name, run.sim.log.length, run.ms, run.ms));
+    it(`${s.name}: identical requests and receipt, less idle time`, async () => {
+      const old = await runScenario(s, OLD_PACING);
+      const now = await runScenario(s);
+
+      // One SKU search, one guard GET and one PATCH per row: no readback, no attribute lookup.
+      for (const run of [old, now]) {
+        expect(run.sim.count('POST', '/api/v2/products/search')).toBe(1);
+        expect(run.sim.count('GET')).toBe(s.rows);
+        expect(run.sim.count('PATCH')).toBe(s.rows);
+        expect(run.sim.maxInWindow()).toBeLessThanOrEqual(40);
+      }
+      expect(schedule(old.sim)).toBe(ORIGIN_MAIN_SCHEDULE[s.golden]);
+      expect(now.result).toEqual(old.result);
+      expect(now.result).toEqual(cleanLiveReceipt(s.rows, s.returnSuccesses === true));
+      expect([...now.sim.products.values()]).toEqual([...old.sim.products.values()]);
+
+      report.push(line(s.name, now.sim.log.length, old.ms, now.ms));
+      if (now.sim.log.length > 40) {
+        // 41 requests cannot fit in one 40-request window: the last PATCH waits for the first
+        // request to age out, so a 20-row live call is bounded by the bucket, not by pacing.
+        expect(now.ms).toBeGreaterThanOrEqual(10_000);
+        expect(now.ms).toBeLessThan(old.ms);
+      } else {
+        expect(now.ms * 3).toBeLessThan(old.ms);
+      }
     });
   }
 
-  it('the dry-run variables leave a live submit alone', async () => {
-    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY', '20');
-    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS', '0');
-    const run = await runScenario(LIVE[3]);
-    expect(schedule(run.sim)).toBe(ORIGIN_MAIN_SCHEDULE['live-10']);
+  it('the live environment pair restores the origin/main schedule exactly', async () => {
+    vi.stubEnv('PLYTIX_MANIFEST_LIVE_CONCURRENCY', '3');
+    vi.stubEnv('PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS', '500');
+    for (const s of [LIVE[1], LIVE[3]]) {
+      const run = await runScenario(s);
+      expect(schedule(run.sim)).toBe(ORIGIN_MAIN_SCHEDULE[s.golden]);
+    }
+  });
+
+  it('each mode reads only its own environment pair', async () => {
+    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY', '3');
+    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS', '500');
+    const live = await runScenario(LIVE[3]);
+    expect(live.ms).toBeLessThanOrEqual(2_500);
+    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY', '');
+    vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS', '');
+    vi.stubEnv('PLYTIX_MANIFEST_LIVE_CONCURRENCY', '3');
+    vi.stubEnv('PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS', '500');
+    const dry = await runScenario(DRY[0]);
+    expect(dry.ms).toBeLessThanOrEqual(1_500);
+  });
+
+  it('the default dry-to-live gap is one window: no 10 s window holds requests from both', async () => {
+    expect(DEFAULT_DRY_RUN_LIVE_GAP_MS).toBe(10_000);
+    const sim = new SimPlytix(20);
+    vi.stubGlobal('fetch', sim.fetch);
+    const client = makeClient();
+    const path = await writeManifest(manifestItems(sim, 20));
+    const dry = await submit(sim, client, path, { dryRun: true });
+    const dryRequests = sim.log.length;
+    const live = await submit(sim, client, path, { returnSuccesses: true });
+    // Submitted at once, the live call waits out the whole gap before its first request.
+    expect(live.result).toMatchObject({ status: 'finished', paced_ms: 10_000 });
+    const lastDry = sim.log[dryRequests - 1].at;
+    const firstLive = sim.log[dryRequests].at;
+    expect(firstLive - lastDry).toBeGreaterThanOrEqual(10_000);
+    expect(sim.maxInWindow()).toBeLessThanOrEqual(40);
+    report.push(`dry + live back to back, default gap: dry ${(dry.ms / 1000).toFixed(1)} s, live ${(live.ms / 1000).toFixed(1)} s incl. the 10 s gap`);
+  });
+
+  it('a dry run then its live submit with no gap: the bucket, not a sleep, keeps the window', async () => {
+    const sim = new SimPlytix(20);
+    vi.stubGlobal('fetch', sim.fetch);
+    vi.stubEnv('PLYTIX_DRY_RUN_LIVE_GAP_MS', '0');
+    const client = makeClient();
+    const path = await writeManifest(manifestItems(sim, 20));
+    const dry = await submit(sim, client, path, { dryRun: true });
+    const live = await submit(sim, client, path, { returnSuccesses: true });
+    expect(dry.result).toMatchObject({ status: 'finished', would_patch: 20 });
+    expect(live.result).toEqual(cleanLiveReceipt(20, true));
+    expect(sim.log).toHaveLength(62);
+    expect(sim.maxInWindow()).toBeLessThanOrEqual(40);
+    report.push(`dry + live back to back, no gap: dry ${(dry.ms / 1000).toFixed(1)} s, live ${(live.ms / 1000).toFixed(1)} s`);
   });
 });
 
@@ -600,21 +670,22 @@ describe('retry lane: rows in flight retry one at a time', () => {
 });
 
 describe('manifestPacing', () => {
-  it('paces dry runs on the bucket alone and keeps live submits at the runner defaults', () => {
-    expect(manifestPacing(true, {}, {})).toEqual({
-      concurrency: MANIFEST_BATCH_CONCURRENCY,
-      requestDelayMs: MANIFEST_BATCH_REQUEST_DELAY_MS,
-    });
+  it('paces dry runs and live submits on the bucket alone', () => {
+    const bucketOnly = { concurrency: MANIFEST_BATCH_CONCURRENCY, requestDelayMs: MANIFEST_BATCH_REQUEST_DELAY_MS };
+    expect(manifestPacing(true, {}, {})).toEqual(bucketOnly);
+    expect(manifestPacing(false, {}, {})).toEqual(bucketOnly);
     expect(MANIFEST_BATCH_REQUEST_DELAY_MS).toBe(0);
-    expect(manifestPacing(false, {}, {})).toEqual(OLD_PACING);
   });
 
   it('restores the old dry-run pacing from the environment, and an explicit option wins', () => {
     const env = { PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY: '3', PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS: '500' };
     expect(manifestPacing(true, {}, env)).toEqual({ concurrency: 3, requestDelayMs: 500 });
     expect(manifestPacing(true, { concurrency: 1, requestDelayMs: 0 }, env)).toEqual({ concurrency: 1, requestDelayMs: 0 });
-    // The dry-run pair never reaches a live submit.
-    expect(manifestPacing(false, {}, { PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY: '20' })).toEqual(OLD_PACING);
+    // Each pair reaches only its own mode.
+    expect(manifestPacing(false, {}, env)).toEqual(manifestPacing(false, {}, {}));
+    const live = { PLYTIX_MANIFEST_LIVE_CONCURRENCY: '3', PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS: '500' };
+    expect(manifestPacing(false, {}, live)).toEqual(OLD_PACING);
+    expect(manifestPacing(true, {}, live)).toEqual(manifestPacing(true, {}, {}));
   });
 
   it('ignores an unusable environment value instead of turning pacing off', () => {
@@ -626,6 +697,11 @@ describe('manifestPacing', () => {
     expect(manifestPacing(true, {}, { PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS: '99999' }).requestDelayMs).toBe(
       MANIFEST_BATCH_REQUEST_DELAY_MS
     );
+    for (const bad of ['0', '21', 'x']) {
+      expect(manifestPacing(false, {}, { PLYTIX_MANIFEST_LIVE_CONCURRENCY: bad }).concurrency).toBe(
+        MANIFEST_BATCH_CONCURRENCY
+      );
+    }
   });
 
   it('is what the manifest executor hands the client', async () => {
@@ -640,7 +716,7 @@ describe('manifestPacing', () => {
     await executeManifestUpdate({ batchUpdateProducts: batch }, path, { dryRun: true, writeReceipt: false });
     await executeManifestUpdate({ batchUpdateProducts: batch }, path, { writeReceipt: false });
     expect(batch.mock.calls[0][1]).toMatchObject({ dryRun: true, ...manifestPacing(true, {}, {}) });
-    expect(batch.mock.calls[1][1]).toMatchObject({ dryRun: false, ...OLD_PACING });
+    expect(batch.mock.calls[1][1]).toMatchObject({ dryRun: false, ...manifestPacing(false, {}, {}) });
     vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY', '3');
     vi.stubEnv('PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS', '500');
     await executeManifestUpdate({ batchUpdateProducts: batch }, path, { dryRun: true, writeReceipt: false });

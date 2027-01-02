@@ -24,8 +24,8 @@ export const DEFAULT_BATCH_REQUEST_DELAY_MS = 500;
  * Bucket-only pacing for `products_batch_update_manifest` (which submits use it: MANIFEST_PACING
  * in manifest-submit.ts): this many rows in flight, no fixed row gap, and the client's token
  * bucket (80 % of the JWT-advertised windows, shared by every request the process makes) as the
- * only limiter. The fixed 500 ms row gap above mostly left a dry run idle: a 20-row dry run is 21
- * requests however it is spread, and the bucket already caps any 10 s window at 40. Rows stay
+ * only limiter. The fixed 500 ms row gap above mostly left a manifest call idle: a 20-row dry run
+ * is 21 requests however it is spread, and the bucket already caps any 10 s window at 40. Rows stay
  * independent (duplicate targets are rejected before any request) and each row's guard read
  * still precedes its own PATCH.
  */

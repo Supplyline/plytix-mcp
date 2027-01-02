@@ -3,8 +3,6 @@ import { randomUUID } from 'node:crypto';
 import type { PlytixClient } from '../client.js';
 import type { BatchUpdateResult, MutationGuard } from '../types.js';
 import {
-  DEFAULT_BATCH_CONCURRENCY,
-  DEFAULT_BATCH_REQUEST_DELAY_MS,
   MANIFEST_BATCH_CONCURRENCY,
   MANIFEST_BATCH_REQUEST_DELAY_MS,
   MANIFEST_MAX_CONCURRENCY,
@@ -40,10 +38,10 @@ interface PacingMode extends ManifestPacing {
 }
 
 /**
- * Dry runs make only guard reads, so they are paced by the client's token bucket alone:
- * MANIFEST_BATCH_CONCURRENCY rows in flight and no fixed row gap. Live submits keep the runner's
- * default pacing (DEFAULT_BATCH_CONCURRENCY rows, DEFAULT_BATCH_REQUEST_DELAY_MS between row
- * starts), so their request timing is what it was before dry runs changed.
+ * Dry runs and live submits are both paced by the client's token bucket alone:
+ * MANIFEST_BATCH_CONCURRENCY rows in flight and no fixed row gap. Each mode has its own pair of
+ * environment variables, so one can go back to the runner defaults (DEFAULT_BATCH_CONCURRENCY
+ * rows, DEFAULT_BATCH_REQUEST_DELAY_MS between row starts) without the other.
  */
 export const MANIFEST_PACING: Readonly<Record<'dryRun' | 'live', Readonly<PacingMode>>> = {
   dryRun: {
@@ -53,17 +51,20 @@ export const MANIFEST_PACING: Readonly<Record<'dryRun' | 'live', Readonly<Pacing
     requestDelayEnv: 'PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS',
   },
   live: {
-    concurrency: DEFAULT_BATCH_CONCURRENCY,
-    requestDelayMs: DEFAULT_BATCH_REQUEST_DELAY_MS,
+    concurrency: MANIFEST_BATCH_CONCURRENCY,
+    requestDelayMs: MANIFEST_BATCH_REQUEST_DELAY_MS,
+    concurrencyEnv: 'PLYTIX_MANIFEST_LIVE_CONCURRENCY',
+    requestDelayEnv: 'PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS',
   },
 };
 
 /**
  * Row pacing for one manifest submit. An explicit option wins; otherwise the mode's environment
  * variables (concurrency 1 to MANIFEST_MAX_CONCURRENCY, delay 0 to 10000 ms) and then its
- * defaults apply. `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY=3` with
- * `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS=500` restores the earlier dry-run pacing with a server
- * restart and no rebuild. A value out of range or not an integer is ignored.
+ * defaults apply. `3` and `500` in `PLYTIX_MANIFEST_DRY_RUN_CONCURRENCY` /
+ * `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS`, or in `PLYTIX_MANIFEST_LIVE_CONCURRENCY` /
+ * `PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS`, restore that mode's earlier pacing (DEFAULT_BATCH_*)
+ * with a server restart and no rebuild. A value out of range or not an integer is ignored.
  */
 export function manifestPacing(
   dryRun: boolean,
