@@ -91,6 +91,18 @@ describe('protected attributes', () => {
     await expect(c.updateProduct('p1', { attributes: { faq: 'x' } })).rejects.toThrow(/faq/);
   });
 
+  it('checks again before a retry, so a list changed while waiting still applies', async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const response = await answer(input, init);
+      if (String(input).startsWith('https://auth.')) return response;
+      protect('faq');
+      return new Response('{}', { status: 429, headers: { 'Retry-After': '0' } });
+    });
+    await expect(client().updateProduct('p1', { attributes: { faq: 'x' } })).rejects.toThrow(/Write refused.*faq/);
+    expect(sent).toHaveLength(1);
+  });
+
   it.each([
     ['missing', () => rmSync(list)],
     ['not JSON', () => writeFileSync(list, '{')],

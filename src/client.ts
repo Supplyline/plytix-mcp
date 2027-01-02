@@ -208,7 +208,8 @@ export class PlytixClient {
     // Ensure no trailing slash (causes redirect that drops Authorization header)
     const url = `${this.config.baseUrl}${endpoint}`.replace(/\/+$/, '');
     const method = (options.method ?? 'GET').toUpperCase();
-    assertNoProtectedAttributes(productWriteBodies(method, endpoint, options.body));
+    const writeBodies = productWriteBodies(method, endpoint, options.body);
+    assertNoProtectedAttributes(writeBodies);
 
     let response: Response;
     try {
@@ -220,7 +221,11 @@ export class PlytixClient {
         bucket: this.bucket,
         timeoutMs: this.config.timeoutMs,
         log: logStructured,
-        beforeMutation,
+        // Again before every attempt: the list can change while a write waits or retries.
+        beforeMutation: async () => {
+          await beforeMutation?.();
+          assertNoProtectedAttributes(writeBodies);
+        },
         getToken: () => this.getToken(),
         onUnauthorized: () => {
           this.token = undefined;
