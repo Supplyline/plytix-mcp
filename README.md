@@ -292,6 +292,7 @@ Products return an `overwritten_attributes` array listing which attributes are e
 | `PLYTIX_MANIFEST_DRY_RUN_REQUEST_DELAY_MS` | ❌ | `0` | Fixed gap between dry-run row starts. `3` / `500` for the two variables restore the earlier dry-run pacing; live submits are not affected |
 | `PLYTIX_MANIFEST_LIVE_CONCURRENCY` | ❌ | `10` | Rows a `products_batch_update_manifest` live submit keeps in flight (1-20) |
 | `PLYTIX_MANIFEST_LIVE_REQUEST_DELAY_MS` | ❌ | `0` | Fixed gap between live row starts. `3` / `500` for the two variables restore the earlier live pacing; dry runs are not affected |
+| `PLYTIX_PROTECTED_ATTRIBUTES_FILE` | ❌ | unset | Absolute path to a JSON file, `{"attributes": {"<label>": {}}}`, of attributes another system owns. Product updates, creates, batches, bulk jobs and resyncs that carry one are refused before anything is sent. Read again before each write; if it cannot be read, writes that carry attributes are refused. Stdio server only |
 | `PLYTIX_MCP_MAX_DELETES` | ❌ | `3` | Deletes one server process (or Worker isolate, via a `[vars]` binding) will perform before refusing further ones. `0` disables deletes entirely. See [Delete safety gate](#delete-safety-gate) |
 
 ### Delete safety gate

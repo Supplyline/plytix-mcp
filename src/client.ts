@@ -64,6 +64,7 @@ import {
   executeBatchExport,
   type ExecuteBatchExportOptions,
 } from './batch/export.js';
+import { assertNoProtectedAttributes, productWriteBodies } from './protected-attributes.js';
 import { exportProductsToFile } from './batch/export-file.js';
 import {
   BULK_MAX_ITEMS,
@@ -207,6 +208,8 @@ export class PlytixClient {
     // Ensure no trailing slash (causes redirect that drops Authorization header)
     const url = `${this.config.baseUrl}${endpoint}`.replace(/\/+$/, '');
     const method = (options.method ?? 'GET').toUpperCase();
+    const writeBodies = productWriteBodies(method, endpoint, options.body);
+    assertNoProtectedAttributes(writeBodies);
 
     let response: Response;
     try {
@@ -218,7 +221,11 @@ export class PlytixClient {
         bucket: this.bucket,
         timeoutMs: this.config.timeoutMs,
         log: logStructured,
-        beforeMutation,
+        // Again before every attempt: the list can change while a write waits or retries.
+        beforeMutation: async () => {
+          await beforeMutation?.();
+          assertNoProtectedAttributes(writeBodies);
+        },
         getToken: () => this.getToken(),
         onUnauthorized: () => {
           this.token = undefined;
@@ -304,6 +311,8 @@ export class PlytixClient {
       maxItems?: BatchValidationOptions['maxItems'];
     } = {}
   ): Promise<BatchUpdateResult> {
+    // The whole batch, dry runs included, so one refused row never leaves the rest half written.
+    assertNoProtectedAttributes(Array.isArray(items) ? items : []);
     return executeBatchUpdate(this, items, {
       maxItems: options.maxItems ?? STDIO_INLINE_MAX_ITEMS,
       maxBytes: options.maxBytes,
@@ -371,6 +380,7 @@ export class PlytixClient {
     items: unknown,
     options: Partial<ExecuteBulkUpdateOptions> = {}
   ): Promise<BulkUpdateResult> {
+    assertNoProtectedAttributes(Array.isArray(items) ? items : []);
     return executeBulkUpdate(this, items, {
       maxItems: options.maxItems ?? BULK_MAX_ITEMS,
       maxBytes: options.maxBytes,
